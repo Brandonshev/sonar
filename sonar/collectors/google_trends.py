@@ -8,7 +8,7 @@ import re
 import xml.etree.ElementTree as ET
 from urllib.parse import quote
 
-from ..entities import alias_key
+from ..entities import alias_key, is_sport
 from .base import Collector
 
 FEED = "https://trends.google.com/trending/rss?geo={geo}"
@@ -36,6 +36,8 @@ class GoogleTrends(Collector):
                 if not q:
                     continue
                 news = el.find(f"{HT}news_item")
+                if is_sport(q, matchups=True) or is_sport(news.findtext(f"{HT}news_item_title") if news is not None else None):
+                    continue  # "man utd vs brentford": scheduled sport, not a trend
                 out.append(to_result(q, geo, traffic(el.findtext(f"{HT}approx_traffic")),
                                      news.findtext(f"{HT}news_item_url") if news is not None else None,
                                      news.findtext(f"{HT}news_item_title") if news is not None else None))

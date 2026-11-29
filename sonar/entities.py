@@ -61,6 +61,19 @@ def latin_title(title: str | None) -> bool:
     return not letters or sum(ch.isascii() for ch in letters) / len(letters) >= 0.7
 
 
+# Scheduled sport (matches, fixtures, highlights): big every week, never a trend you can act on.
+MATCHUP = re.compile(r"\w\s+(vs?\.?|versus)\s+\w")  # lowercase only: "GTA V", "Nether VS Overworld" are not matches
+SPORT = re.compile(r"\b(nba|nfl|nrl|afl|nhl|mlb|ufc|wwe|fifa|uefa|f1|grand prix|premier league|"
+                   r"champions league|la liga|serie a|bundesliga|a-league|big bash|ipl|test match|t20|odi|"
+                   r"world cup|super bowl|wimbledon|open final|highlights|full match|live score|scorecard|"
+                   r"kick-?off|fixture|lineups?|match (report|preview)|grand final|semi-?final|quarter-?final)\b", re.I)
+
+
+def is_sport(*texts, matchups=False) -> bool:
+    """matchups: also treat "x vs y" as sport (right for search queries, too broad for video titles)."""
+    return any(SPORT.search(t or "") or (matchups and MATCHUP.search(t or "")) for t in texts)
+
+
 def words(name: str) -> list[str]:
     return re.findall(r"[a-z0-9]+", re.sub(r"\(.*?\)", "", name.lower()))
 

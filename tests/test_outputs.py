@@ -335,3 +335,19 @@ def test_videos_never_alert():
     c.execute("UPDATE scores SET ts = ? WHERE heat = 40", (syd(12),))
     c.commit()
     assert ntfy_alert.run(c, node, now=syd(12), send=lambda *a, **k: None) == 1
+
+
+def test_sport_filter():
+    from sonar.entities import is_sport
+    assert is_sport("man utd vs brentford", matchups=True) and is_sport("NBA highlights")
+    assert not is_sport("GTA V", matchups=True) and not is_sport("Nether VS Overworld") and not is_sport("mike love")
+
+
+def test_youtube_keeps_only_videos_taking_off():
+    from sonar.collectors.youtube import taking_off
+    v = lambda views, ch="c", cat="24", title="x": {"snippet": {"channelId": ch, "categoryId": cat, "title": title},
+                                                   "statistics": {"viewCount": views}}
+    subs, p = {"c": 1_000_000}, {"takeoff_ratio": 1}
+    assert taking_off(v(2_000_000), subs, p) and not taking_off(v(500_000), subs, p)  # big channel's usual upload
+    assert not taking_off(v(9_000_000, cat="17"), subs, p)                            # Sports category
+    assert taking_off(v(10), {}, p)                                                    # subscribers unknown: keep

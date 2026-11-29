@@ -50,14 +50,15 @@ def test_youtube_charts_search_tracked_and_quota(conn, monkeypatch):
     calls = route(monkeypatch, [
         ("chart=mostPopular", lambda u: {"items": [video("AU1" if "regionCode=AU" in u else "US1", 1000)]}),
         ("/search?", {"items": [{"id": {"videoId": "S1"}}, {"id": {"kind": "youtube#channel"}}]}),
-        ("/videos?", lambda u: {"items": [video(v, 50) for v in u.split("id=")[1].split("&")[0].split("%2C")]}),
+        ("/videos?", lambda u: {"items": [video(v, 5000) for v in u.split("id=")[1].split("&")[0].split("%2C")]}),
+        ("/channels?", {"items": [{"id": "c1", "statistics": {"subscriberCount": "10"}}]}),
     ])
     node = {"id": "youtube", "params": {"regions": ["AU", "US"], "topics": ["ai tools"], "search_rounds_per_day": 4}}
     assert youtube.run(conn, node) == 4  # AU1, US1, S1, old1
     meta = json.loads(conn.execute("SELECT meta_json FROM items WHERE external_id='S1'").fetchone()[0])
     assert meta["seen_in"] == ["topic:ai tools"]
     units = dict(conn.execute("SELECT source, units FROM api_usage").fetchall())
-    assert units["youtube"] == 1 + 1 + 100 + 1  # 2 charts, 1 search, 1 stats call
+    assert units["youtube"] == 1 + 1 + 100 + 1 + 1  # 2 charts, 1 search, 1 stats call, 1 channel-size call
     assert units["youtube.search_slot2"] == 1  # 13:00 Pacific = third 6-hour slot
     # a second run in the same 6-hour window does not search again
     youtube.run(conn, node)
@@ -82,7 +83,7 @@ def test_youtube_needs_key(conn, monkeypatch):
 def test_google_trends_rss(conn, monkeypatch):
     xml = (FIX / "google_trends_au.xml").read_bytes()
     route(monkeypatch, [("trending/rss?geo=AU", xml)])
-    assert google_trends.run(conn, {"id": "google_trends", "params": {"geos": ["AU"]}}) == 3
+    assert google_trends.run(conn, {"id": "google_trends", "params": {"geos": ["AU"]}}) == 2  # "ind a vs uae a": sport, dropped
     row = conn.execute("SELECT * FROM items WHERE title='vaibhav sooryavanshi'").fetchone()
     assert row["category"] == "Search AU" and row["alias_key"] == "name:vaibhavsooryavanshi"
     one_word = conn.execute("SELECT alias_key FROM items WHERE title='reformation'").fetchone()[0]

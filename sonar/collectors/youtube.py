@@ -3,6 +3,9 @@
 Each run: most-popular charts for each region (1 unit each), view-count re-checks on videos seen in
 the last `track_days` (1 unit per 50 videos), and, a few times a day, searches for recent popular
 videos in each tracked topic (search costs 100 units, so it is rationed by `search_rounds_per_day`).
+Only videos that are taking off are kept: views at least `takeoff_ratio` times the channel's
+subscribers (a big channel's usual upload isn't a trend), and no sport, news or trailers
+(`skip_category_ids`, plus sport by title). Channel sizes cost 1 unit per 50 channels.
 Every call is counted in the api_usage table and nothing is called past `daily_budget`.
 """
 import os
@@ -12,10 +15,12 @@ from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from .. import watchlist
+from ..entities import is_sport
 from .base import Collector
 
 API = "https://www.googleapis.com/youtube/v3"
-COST = {"videos": 1, "search": 100}
+COST = {"videos": 1, "search": 100, "channels": 1}
+SKIP_CATEGORY_IDS = ["17", "25", "44"]  # Sports, News & Politics, Trailers
 PACIFIC = ZoneInfo("America/Los_Angeles")
 
 
@@ -70,10 +75,24 @@ class YouTube(Collector):
                 data = self.call("videos", part="snippet,statistics", id=",".join(want[i:i + 50]), maxResults=50)
                 for v in data.get("items", []):
                     found[v["id"]] = v
+            subs = self.subscribers({v["snippet"].get("channelId") for v in found.values()})
         except QuotaSpent:
             self.log.warning("daily YouTube budget reached (%d units); keeping what was fetched", self.used())
+            subs = {}
         self.log.info("YouTube quota used today: %d units", self.used())
-        return [to_result(v, tags.get(vid, set())) for vid, v in found.items()]
+        kept = [v for v in found.values() if taking_off(v, subs, p)]
+        self.log.info("kept %d of %d videos (taking off, no sport/news/trailers)", len(kept), len(found))
+        return [to_result(v, tags.get(v["id"], set())) for v in kept]
+
+    def subscribers(self, channel_ids) -> dict[str, int]:
+        ids, out = sorted(c for c in channel_ids if c), {}
+        for i in range(0, len(ids), 50):
+            data = self.call("channels", part="statistics", id=",".join(ids[i:i + 50]), maxResults=50)
+            for c in data.get("items", []):
+                st = c.get("statistics", {})
+                if not st.get("hiddenSubscriberCount"):
+                    out[c["id"]] = int(st.get("subscriberCount", 0))
+        return out
 
     def search(self) -> dict[str, set]:
         """Topic searches, at most search_rounds_per_day rounds a day, spread across the day.
@@ -104,6 +123,17 @@ class YouTube(Collector):
             "SELECT external_id FROM items WHERE source=? AND first_seen>=? ORDER BY first_seen DESC LIMIT ?",
             (self.id, int(time.time()) - days * 86400, limit))
         return [r[0] for r in rows]
+
+
+def taking_off(v: dict, subs: dict, p: dict) -> bool:
+    """Outperforming its own channel, and not sport/news/trailers."""
+    s = v.get("snippet", {})
+    if s.get("categoryId") in p.get("skip_category_ids", SKIP_CATEGORY_IDS) or is_sport(s.get("title")):
+        return False
+    n = subs.get(s.get("channelId"))
+    if n is None:  # hidden subscriber count, or no quota left to look it up: can't judge, keep it
+        return True
+    return int(v.get("statistics", {}).get("viewCount", 0)) >= p.get("takeoff_ratio", 1) * max(n, 1000)
 
 
 def to_result(v: dict, tags: set):
