@@ -1,6 +1,6 @@
 # Handoff: get Brandon an Oracle ARM A1 server
 
-**Goal:** create one Always Free `VM.Standard.A1.Flex` server (4 OCPU, 24 GB RAM, Ubuntu 24.04, 100 GB disk) in Oracle region `ap-sydney-1`. Sydney almost always says "Out of host capacity", so the job is to keep retrying until it works.
+**Goal:** create one Always Free `VM.Standard.A1.Flex` server (2 OCPU, 12 GB RAM, Ubuntu 24.04, 100 GB disk) in Oracle region `ap-sydney-1`. Sydney almost always says "Out of host capacity", so the job is to keep retrying until it works.
 
 **Current state (checked 2026-11-24):**
 - The only server is `postline`, a `VM.Standard.E2.1.Micro` (x86, 1 GB RAM, 2 GB swap, ~470 MB free). It runs Postline, codedrop, patchbay, tradinglab and **Sonar** (each with a Cloudflare tunnel). **Do not touch it.**
