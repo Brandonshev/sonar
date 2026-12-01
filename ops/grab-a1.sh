@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Keeps asking Oracle for an Always Free ARM A1 server (4 OCPU / 24 GB) in ap-sydney-1
+# Keeps asking Oracle for an Always Free ARM A1 server (2 OCPU / 12 GB) in ap-sydney-1
 # until capacity frees up, then stops. Safe to leave running: it only ever creates one.
 # Usage: ./grab-a1.sh            (Ctrl+C to stop)
 # Runs on the Mac as-is. On the server it runs as a systemd service with OCI_DIR, SSH_KEY and
@@ -37,7 +37,7 @@ try=0
 while true; do
   try=$((try+1))
   out=$(oci compute instance launch -c "$TENANCY" --availability-domain "$AD" \
-    --shape VM.Standard.A1.Flex --shape-config '{"ocpus":4,"memoryInGBs":24}' \
+    --shape VM.Standard.A1.Flex --shape-config '{"ocpus":2,"memoryInGBs":12}' \
     --image-id "$IMAGE" --subnet-id "$SUBNET" --assign-public-ip true \
     --boot-volume-size-in-gbs 100 --display-name "$NAME" \
     --ssh-authorized-keys-file "$SSH_KEY" 2>&1)
