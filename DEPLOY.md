@@ -14,7 +14,7 @@ next to Postline, codedrop, patchbay and tradinglab. It lives in `/opt/sonar`, r
 From your Mac, in the repo folder (push your changes to GitHub first; the server pulls from there):
 
 ```bash
-ssh postline-oracle 'sudo bash -s' < deploy.sh
+scripts/deploy-from-mac.sh   # or: ssh postline-oracle 'sudo bash -s' < deploy.sh
 ```
 
 This creates the `sonar` user, clones or pulls the repo into `/opt/sonar`, builds the venv,
