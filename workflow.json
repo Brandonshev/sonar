@@ -1,0 +1,16 @@
+{
+  "id": "sonar",
+  "name": "sonar",
+  "kind": "bot",
+  "runsOn": "oracle",
+  "repo": "Brandonshev/sonar",
+  "emits": [
+    "heartbeat@1"
+  ],
+  "listens": [],
+  "settings": {
+    "type": "object",
+    "properties": {}
+  },
+  "risk": {}
+}
