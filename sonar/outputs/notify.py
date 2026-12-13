@@ -1,17 +1,20 @@
-"""Shared senders: ntfy push and (optional) email. Settings come from .env."""
+"""Shared senders: ntfy push (through Patchbay when set) and (optional) email. Settings come from .env."""
 import json
+import logging
 import os
 import re
 import smtplib
 import time
 import urllib.request
-from datetime import datetime, timedelta
+import uuid
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 from zoneinfo import ZoneInfo
 
-from .. import USER_AGENT
+from .. import USER_AGENT, VERSION
 
+log = logging.getLogger("sonar.notify")
 
 QUIET: dict | None = None  # {"start": "22:00", "end": "09:00", "tz": "Australia/Sydney"}, set from pipeline.json
 
@@ -55,11 +58,16 @@ def public_url(path: str) -> str | None:
 
 def send_ntfy(title: str, message: str, click: str | None = None, tags: list | None = None,
               priority: int = 3, actions: list | None = None, urgent: bool = False) -> None:
-    """Publish to NTFY_TOPIC on NTFY_SERVER (default ntfy.sh). Raises on failure.
+    """Publish to NTFY_TOPIC, through Patchbay if PATCHBAY_TOKEN is set (so its switches can mute it),
+    else (or if Patchbay fails) straight to NTFY_SERVER (default ntfy.sh). Raises on failure.
     During quiet hours a non-urgent message is held by ntfy and delivered when they end."""
     topic = os.environ.get("NTFY_TOPIC")
     if not topic:
         raise RuntimeError("NTFY_TOPIC is not set in .env")
+    delay = None if urgent else quiet_until(time.time())
+    # Patchbay can't carry ntfy's scheduled delivery, so held messages still go straight to ntfy.
+    if not delay and send_patchbay(topic, title, message, click, tags, priority, actions, urgent):
+        return
     server = os.environ.get("NTFY_SERVER", "https://ntfy.sh").rstrip("/")
     body = {"topic": topic, "title": title[:250], "message": message[:4000], "priority": priority,
             "tags": tags or []}
@@ -69,14 +77,46 @@ def send_ntfy(title: str, message: str, click: str | None = None, tags: list | N
         body["actions"] = actions
     if icon := public_url("icon-192.png"):  # shown next to the notification (ntfy on Android)
         body["icon"] = icon
-    if not urgent and (until := quiet_until(time.time())):
-        body["delay"] = str(until)  # ntfy's scheduled delivery
+    if delay:
+        body["delay"] = str(delay)  # ntfy's scheduled delivery
     headers = {"User-Agent": USER_AGENT, "Content-Type": "application/json"}
     if token := os.environ.get("NTFY_TOKEN"):
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(server, data=json.dumps(body).encode(), headers=headers)
     with urllib.request.urlopen(req, timeout=15) as r:
         r.read()
+
+
+def send_patchbay(topic: str, title: str, message: str, click: str | None, tags: list | None,
+                  priority: int, actions: list | None, urgent: bool) -> bool:
+    """Raise alert.raised@1 on Patchbay. False if PATCHBAY_TOKEN isn't set or the hub fails,
+    so the caller sends straight to ntfy and no alert is lost."""
+    token = os.environ.get("PATCHBAY_TOKEN")
+    if not token:
+        return False
+    url = (os.environ.get("PATCHBAY_URL") or "https://patchbay.postline.dpdns.org").rstrip("/")
+    level = "critical" if urgent or priority >= 5 else "warn" if priority == 4 else "info"
+    payload = {"level": level, "title": title[:250], "body": message[:4000], "channel": topic,
+               "priority": priority, "tags": (tags or [])[:10]}
+    if click:
+        payload["click"] = click
+    if actions:
+        payload["actions"] = actions[:3]
+    event = {"id": str(uuid.uuid4()), "origin": "sonar", "type": "alert.raised", "version": 1,
+             "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "trace": ["sonar"],
+             "payload": payload}
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json",
+               "User-Agent": f"sonar/{VERSION}"}
+    req = urllib.request.Request(f"{url}/hooks/events", data=json.dumps(event).encode(), headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            r.read()
+            if 200 <= r.status < 300:
+                return True
+            log.warning("Patchbay answered %s; sending straight to ntfy", r.status)
+    except Exception as e:  # any hub trouble: fall back, never lose the alert
+        log.warning("Patchbay failed (%s); sending straight to ntfy", e)
+    return False
 
 
 def email_configured() -> bool:
