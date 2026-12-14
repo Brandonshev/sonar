@@ -253,6 +253,7 @@ def test_ntfy_holds_non_urgent_messages_overnight(monkeypatch):
     monkeypatch.setattr(notify.urllib.request, "urlopen", lambda req, timeout: bodies.append(json.loads(req.data)) or R())
     monkeypatch.setattr(notify.time, "time", lambda: syd(23))
     monkeypatch.setenv("NTFY_TOPIC", "t")
+    monkeypatch.delenv("PATCHBAY_TOKEN", raising=False)
     notify.configure_quiet(QUIET)
     try:
         notify.send_ntfy("digest", "x")
@@ -351,3 +352,80 @@ def test_youtube_keeps_only_videos_taking_off():
     assert taking_off(v(2_000_000), subs, p) and not taking_off(v(500_000), subs, p)  # big channel's usual upload
     assert not taking_off(v(9_000_000, cat="17"), subs, p)                            # Sports category
     assert taking_off(v(10), {}, p)                                                    # subscribers unknown: keep
+
+
+# --- Patchbay ---
+
+class FakeResp:
+    def __init__(self, status=200): self.status = status
+    def __enter__(self): return self
+    def __exit__(self, *a): pass
+    def read(self): return b""
+
+
+def capture(monkeypatch, hub_fails=None):
+    """Records (url, headers, body) of every POST; hub_fails: exception or status for Patchbay calls."""
+    from sonar.outputs import notify
+    calls = []
+
+    def urlopen(req, timeout):
+        calls.append((req.full_url, dict(req.header_items()), json.loads(req.data)))
+        if "/hooks/events" in req.full_url and hub_fails is not None:
+            if isinstance(hub_fails, Exception):
+                raise hub_fails
+            return FakeResp(hub_fails)
+        return FakeResp()
+    monkeypatch.setattr(notify.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(notify.time, "time", lambda: syd(12))
+    monkeypatch.setenv("NTFY_TOPIC", "sonar")
+    monkeypatch.setenv("NTFY_SERVER", "https://ping.example")
+    monkeypatch.setenv("PATCHBAY_URL", "http://127.0.0.1:8787/")
+    monkeypatch.setenv("PATCHBAY_TOKEN", "tok")
+    return notify, calls
+
+
+def test_alert_goes_through_patchbay(monkeypatch):
+    notify, calls = capture(monkeypatch)
+    acts = [{"action": "view", "label": str(i), "url": "https://x"} for i in range(4)]
+    notify.send_ntfy("t" * 300, "m", click="https://c", tags=list("abcdefghijkl"), priority=4, actions=acts)
+    assert len(calls) == 1
+    url, headers, ev = calls[0]
+    assert url == "http://127.0.0.1:8787/hooks/events"
+    assert headers["Authorization"] == "Bearer tok" and headers["User-agent"].startswith("sonar/")
+    assert ev["origin"] == "sonar" and ev["type"] == "alert.raised" and ev["version"] == 1
+    assert ev["trace"] == ["sonar"] and ev["ts"].endswith("Z") and len(ev["id"]) == 36
+    p = ev["payload"]
+    assert p["level"] == "warn" and p["channel"] == "sonar" and p["priority"] == 4
+    assert len(p["title"]) == 250 and p["body"] == "m" and p["click"] == "https://c"
+    assert len(p["tags"]) == 10 and len(p["actions"]) == 3
+    notify.send_ntfy("x", "y", urgent=True)
+    notify.send_ntfy("x", "y", priority=2)
+    assert [c[2]["payload"]["level"] for c in calls[1:]] == ["critical", "info"]
+
+
+@pytest.mark.parametrize("fail", [OSError("down"), TimeoutError(), 500, 302])
+def test_patchbay_failure_falls_back_to_ntfy(monkeypatch, fail):
+    notify, calls = capture(monkeypatch, hub_fails=fail)
+    notify.send_ntfy("hi", "there", tags=["fire"], priority=5)
+    assert [c[0] for c in calls] == ["http://127.0.0.1:8787/hooks/events", "https://ping.example"]
+    assert calls[1][2]["topic"] == "sonar" and calls[1][2]["title"] == "hi" and calls[1][2]["priority"] == 5
+
+
+def test_no_patchbay_token_sends_straight_to_ntfy(monkeypatch):
+    notify, calls = capture(monkeypatch)
+    monkeypatch.delenv("PATCHBAY_TOKEN")
+    notify.send_ntfy("hi", "there")
+    assert [c[0] for c in calls] == ["https://ping.example"]
+
+
+def test_quiet_hours_hold_skips_patchbay(monkeypatch):
+    notify, calls = capture(monkeypatch)
+    monkeypatch.setattr(notify.time, "time", lambda: syd(23))
+    notify.configure_quiet(QUIET)
+    try:
+        notify.send_ntfy("digest", "x")
+        notify.send_ntfy("huge", "x", urgent=True)
+    finally:
+        notify.configure_quiet(None)
+    assert calls[0][0] == "https://ping.example" and calls[0][2]["delay"] == str(syd(9, 0, d=26))
+    assert calls[1][0].endswith("/hooks/events")
