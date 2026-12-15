@@ -6,7 +6,7 @@ What this can and can't do (checked live, Nov 2026):
          that only a real browser produces; TikTokApi does that with Playwright, which needs
          300-500 MB of RAM and doesn't fit this server.
 So the watchlist is: seeds from pipeline.json, plus hashtags discovered in YouTube titles (Shorts
-creators tag cross-posts), new Know Your Meme entries, and TikTok's own search suggestions ("why is
+creators tag cross-posts), new Know Your Meme entries, rising "<x> meme" Google searches, and TikTok's own search suggestions ("why is
 everyone saying ...", "... tiktok meme"), plus whatever else adds to the "tiktok" watchlist.
 Discovered tags that turn out not to exist on TikTok are dropped again. Climbing TikTok tags
 are then pushed to the Instagram and YouTube watchlists (capped) so cross-platform climbs score.
@@ -99,6 +99,10 @@ class TikTok(Collector):
         body, _ = self.request(KYM_NEW, raw=True)
         for el in ET.fromstring(body).iter("item"):
             found.append(("kym", re.sub(r"\(.*?\)", "", el.findtext("title") or "")))
+        for (title,) in self.conn.execute(  # Google Trends rising "pord meme": people searching a new meme
+                "SELECT title FROM items WHERE source='google_trends_rising' AND first_seen >= ? AND title LIKE '% meme'",
+                (now - 2 * 86400,)):
+            found.append(("google", title))
         for seed in p.get("suggest_seeds", []):  # every suggestion counts, minus the seed itself
             for s in self.suggestions(seed):
                 if s.lower().startswith(seed.lower()) and len(s) > len(seed):

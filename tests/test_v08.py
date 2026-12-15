@@ -224,11 +224,14 @@ def test_tiktok_discovers_memes_and_drops_missing(conn, monkeypatch):
         if "preview" in u:
             from urllib.parse import unquote
             return {"sug_list": [{"content": c} for c in sug[unquote(u.split("keyword=")[1])]]}
-        return BOOKTOK if "challengeName=plord" in u else MISSING
+        return BOOKTOK if "challengeName=plord" in u or "challengeName=pord" in u else MISSING
+    import time
+    db.upsert_item(conn, "google_trends_rising", {"kind": "query", "external_id": "AU:pord meme", "title": "pord meme"},
+                   now=int(time.time()))
     route(monkeypatch, fn)
     tiktok.run(conn, {"id": "tiktok", "params": {"suggest_seeds": ["why is everyone saying"], "suggest_sweep": ["p"]}})
     # perth skipped (not meme-looking); every discovery but plord came back missing from TikTok, so dropped
-    assert watchlist.values(conn, "tiktok") == ["plord"]
+    assert set(watchlist.values(conn, "tiktok")) == {"plord", "pord"}
 
 
 def test_meme_discovery_failure_keeps_stats(conn, monkeypatch):
