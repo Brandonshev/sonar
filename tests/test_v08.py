@@ -41,7 +41,7 @@ def test_tiktok_seeds_and_unknown_tags(conn, monkeypatch):
     assert (row["title"], row["category"], row["alias_key"]) == ("#booktok", "social.video", "tag:booktok")
     snaps = dict(conn.execute("SELECT metric, value FROM snapshots").fetchall())
     assert snaps["videos"] == int(BOOKTOK["challengeInfo"]["statsV2"]["videoCount"])
-    assert "Mozilla" in calls[0][1]["User-Agent"]
+    assert "Mozilla" in next(h for u, h in calls if "challenge" in u)["User-Agent"]
 
 
 def test_tiktok_all_failing_raises(conn, monkeypatch):
@@ -200,3 +200,41 @@ def test_dashboard_banner_shows_broken_sources(tmp_path):
     site = web.Site(data, db_path=f, digests_dir=tmp_path)
     assert "TikTok (disabled)" in site.page_digests()
     assert "TikTok" not in site.page_login()  # health stays private before sign-in
+
+
+def test_meme_tag():
+    assert tiktok.meme_tag("Patrick Rabbit TikTok Meme") == "patrickrabbit"
+    assert tiktok.meme_tag(" washington in comments") == "washington"
+    assert tiktok.meme_tag("Dario Amodei's Horse ") == "darioamodeishorse"
+    assert tiktok.meme_tag("meme") is None and tiktok.meme_tag("2026") is None
+    assert tiktok.meme_tag("Jose Mendez Martin Elementary School Tunnels Conspiracy Theory") is None
+
+
+KYM_RSS = b"""<rss><channel><item><title>Sicnorp</title></item>
+<item><title>Khang Khang Fight Videos Sound (TikTok)</title></item></channel></rss>"""
+
+
+def test_tiktok_discovers_memes_and_drops_missing(conn, monkeypatch):
+    sug = {"why is everyone saying": ["why is everyone saying plord", "why is everyone saying"],
+           "p": ["perth", "Patrick Rabbit TikTok Meme"]}
+
+    def fn(u):
+        if "knowyourmeme" in u:
+            return KYM_RSS
+        if "preview" in u:
+            from urllib.parse import unquote
+            return {"sug_list": [{"content": c} for c in sug[unquote(u.split("keyword=")[1])]]}
+        return BOOKTOK if "challengeName=plord" in u else MISSING
+    route(monkeypatch, fn)
+    tiktok.run(conn, {"id": "tiktok", "params": {"suggest_seeds": ["why is everyone saying"], "suggest_sweep": ["p"]}})
+    # perth skipped (not meme-looking); every discovery but plord came back missing from TikTok, so dropped
+    assert watchlist.values(conn, "tiktok") == ["plord"]
+
+
+def test_meme_discovery_failure_keeps_stats(conn, monkeypatch):
+    def fn(u):
+        if "knowyourmeme" in u:
+            raise OSError("down")
+        return BOOKTOK
+    route(monkeypatch, fn)
+    assert tiktok.run(conn, {"id": "tiktok", "params": {"hashtags": ["booktok"]}}) == 1

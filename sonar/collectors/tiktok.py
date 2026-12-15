@@ -6,7 +6,9 @@ What this can and can't do (checked live, Nov 2026):
          that only a real browser produces; TikTokApi does that with Playwright, which needs
          300-500 MB of RAM and doesn't fit this server.
 So the watchlist is: seeds from pipeline.json, plus hashtags discovered in YouTube titles (Shorts
-creators tag cross-posts), plus whatever else adds to the "tiktok" watchlist. Climbing TikTok tags
+creators tag cross-posts), new Know Your Meme entries, and TikTok's own search suggestions ("why is
+everyone saying ...", "... tiktok meme"), plus whatever else adds to the "tiktok" watchlist.
+Discovered tags that turn out not to exist on TikTok are dropped again. Climbing TikTok tags
 are then pushed to the Instagram and YouTube watchlists (capped) so cross-platform climbs score.
 
 Unofficial and against TikTok's terms for automated access: strict pacing with jitter, and the
@@ -14,12 +16,19 @@ runner switches it off after max_failures in a row.
 """
 import re
 import time
+import xml.etree.ElementTree as ET
 from urllib.parse import quote
 
 from .. import watchlist
 from .base import Collector
 
 API = "https://www.tiktok.com/api/challenge/detail/?aid=1988&challengeName={tag}"
+SUGGEST = "https://www.tiktok.com/api/search/general/preview/?aid=1988&keyword={q}"
+KYM_NEW = "https://knowyourmeme.com/memes/submissions.rss"
+# Suggestion words that describe the search, not the meme ("ew squish it meme explained 2026").
+FILLER = {"tiktok", "meme", "memes", "trend", "trending", "song", "sound", "audio", "dance", "explained", "meaning",
+          "video", "videos", "in", "the", "on", "comments", "comment", "new", "2025", "2026", "2027"}
+MEMEISH = re.compile(r"\b(meme|memes|trend|tiktok|brainrot)\b", re.I)
 BROWSER_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
               "Chrome/131.0 Safari/537.36")
 HASHTAG = re.compile(r"#([A-Za-z][A-Za-z0-9_]{2,29})")
@@ -39,7 +48,12 @@ class TikTok(Collector):
         with self.conn:
             watchlist.expire(self.conn, "tiktok", now, p.get("discovery_ttl_days", 14))
             self.discover_from_youtube(now)
-        tags = watchlist.values(self.conn, "tiktok", [norm_tag(t) for t in p.get("hashtags", [])])
+        try:
+            self.discover_memes(now)
+        except Exception as e:  # discovery is a bonus; never fail the hashtag stats over it
+            self.log.warning("meme discovery failed: %s", e)
+        seeds = [norm_tag(t) for t in p.get("hashtags", [])]
+        tags = watchlist.values(self.conn, "tiktok", seeds)
         tags = tags[:p.get("max_per_run", 40)]
         out, failed = [], 0
         for tag in tags:
@@ -53,6 +67,9 @@ class TikTok(Collector):
                 continue
             info = data.get("challengeInfo")
             if not info:  # statusCode 10205 = no such hashtag
+                if tag not in seeds:
+                    with self.conn:
+                        watchlist.remove(self.conn, "tiktok", tag)
                 continue
             stats = info.get("statsV2") or info.get("stats") or {}
             out.append(to_result(info["challenge"], stats))
@@ -76,6 +93,30 @@ class TikTok(Collector):
         for tag in best:
             watchlist.add(self.conn, "tiktok", tag, "youtube", now, p.get("discover_cap", 40))
 
+    def discover_memes(self, now: int) -> None:
+        """New Know Your Meme entries and meme-ish TikTok search suggestions join the TikTok watchlist."""
+        p, found = self.params, []
+        body, _ = self.request(KYM_NEW, raw=True)
+        for el in ET.fromstring(body).iter("item"):
+            found.append(("kym", re.sub(r"\(.*?\)", "", el.findtext("title") or "")))
+        for seed in p.get("suggest_seeds", []):  # every suggestion counts, minus the seed itself
+            for s in self.suggestions(seed):
+                if s.lower().startswith(seed.lower()) and len(s) > len(seed):
+                    found.append(("suggest", s[len(seed):]))
+        for seed in p.get("suggest_sweep", []):  # broad prefixes ("p"): only meme-looking suggestions
+            found += [("suggest", s) for s in self.suggestions(seed) if MEMEISH.search(s)]
+        added = 0
+        for origin, text in found:
+            tag = meme_tag(text)
+            if tag and added < p.get("memes_per_run", 15) and watchlist.add(
+                    self.conn, "tiktok", tag, origin, now, p.get("discover_cap", 40)):
+                added += 1
+        self.conn.commit()
+
+    def suggestions(self, q: str) -> list[str]:
+        data = self.get_json(SUGGEST.format(q=quote(q)), {"User-Agent": BROWSER_UA, "Accept-Language": "en-AU,en"})
+        return [s.get("content", "") for s in data.get("sug_list") or []]
+
     def push_climbers(self, now: int) -> None:
         """TikTok tags with heat >= push_min_heat go on the Instagram and YouTube watchlists."""
         p = self.params
@@ -88,6 +129,15 @@ class TikTok(Collector):
             watchlist.add(self.conn, "youtube", f"#{tag}", "tiktok", now, p.get("push_cap_youtube", 4))
         watchlist.expire(self.conn, "instagram", now, p.get("discovery_ttl_days", 14))
         watchlist.expire(self.conn, "youtube", now, p.get("discovery_ttl_days", 14))
+
+
+def meme_tag(text: str) -> str | None:
+    """'Patrick Rabbit TikTok Meme' -> 'patrickrabbit'. None when nothing short and specific is left."""
+    words = [w for w in re.findall(r"[a-z0-9]+", text.lower().replace("\u2019", "").replace("'", "")) if w not in FILLER]
+    tag = "".join(words)
+    if not words or len(words) > 4 or not 3 <= len(tag) <= 30 or tag in GENERIC_TAGS or tag.isdigit():
+        return None
+    return tag
 
 
 def to_result(ch: dict, stats: dict):

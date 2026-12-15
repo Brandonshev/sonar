@@ -28,3 +28,7 @@ def add(conn, platform: str, value: str, origin: str, now: int, cap: int) -> boo
 
 def expire(conn, platform: str, now: int, ttl_days: float) -> None:
     conn.execute("DELETE FROM watchlist WHERE platform=? AND added < ?", (platform, now - ttl_days * 86400))
+
+
+def remove(conn, platform: str, value: str) -> None:
+    conn.execute("DELETE FROM watchlist WHERE platform=? AND value=?", (platform, value))
