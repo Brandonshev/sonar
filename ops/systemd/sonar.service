@@ -11,7 +11,8 @@ WorkingDirectory=/opt/sonar
 Environment=SONAR_DB=/opt/sonar/data/sonar.db
 Environment=SONAR_LOG_FILE=/opt/sonar/logs/sonar.log
 ExecStart=/opt/sonar/.venv/bin/python -m sonar.run --all-due
-TimeoutStartSec=14min
+# Several slow nodes (GitHub ~6 min, TikTok ~10 min) can fall due in the same run.
+TimeoutStartSec=40min
 
 # Stay light: this server also runs Postline, codedrop, patchbay, tradinglab and maybe Minecraft.
 CPUQuota=25%
