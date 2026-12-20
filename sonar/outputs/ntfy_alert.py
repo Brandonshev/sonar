@@ -12,19 +12,22 @@ Rules (all in pipeline.json params):
                          whatever is still climbing at the end of quiet hours is sent then.
   skip_categories        e.g. ["social.video"]: never alert for these (they still show everywhere else)
   warmup_hours           stay quiet until Sonar has this much history (early scores are guesses)
+  require_confident      only alert for items that cleared the confidence floor (scoring/confidence.py)
+Topics you've marked Covered (`python -m sonar.run --cover "<name>"`) never alert.
 The same entity climbing on two sources only alerts once per batch.
 """
 import json
 import logging
 import time
 
-from .. import db
+from .. import db, topics
 from .notify import open_link, public_url, quiet_until, send_ntfy
 
 log = logging.getLogger("sonar.alerts")
 DEFAULTS = {"min_heat": 5, "min_score": 0, "mega_score": 95,
             "max_per_hour": 5, "warmup_hours": 24, "source_caps_per_day": {},
-            "quiet_hours": None, "skip_categories": [], "quiet_override": {"min_heat": 30, "min_sources": 2}}
+            "quiet_hours": None, "skip_categories": [], "quiet_override": {"min_heat": 30, "min_sources": 2},
+            "require_confident": True}
 
 
 def same_title(title) -> str:
@@ -110,9 +113,15 @@ def run(conn, node: dict, now: int | None = None, send=send_ntfy) -> int:
     if latest is None:
         return 0
     candidates = [dict(r) for r in conn.execute(
-        """SELECT s.item_id, s.heat, s.score, s.reasons_json, i.title, i.url, i.source, i.category, i.entity_key, i.alias_key
-           FROM scores s JOIN items i ON i.id = s.item_id WHERE s.ts = ? AND s.heat >= ?""",
+        """SELECT s.item_id, s.heat, s.score, s.reasons_json, i.title, i.url, i.source, i.category, i.entity_key, i.alias_key,
+                  COALESCE(c.confident, 1) AS confident
+           FROM scores s JOIN items i ON i.id = s.item_id
+           LEFT JOIN confidence c ON c.item_id = s.item_id AND c.ts = s.ts
+           WHERE s.ts = ? AND s.heat >= ?""",
         (latest, p["min_heat"]))]
+    if p["require_confident"]:
+        candidates = [c for c in candidates if c["confident"]]
+    candidates = [c for c in candidates if not topics.is_covered(conn, c["title"], c["entity_key"], c["alias_key"])]
     last_alert = {r["item_id"]: (r["ts"], r["score"]) for r in conn.execute(
         "SELECT item_id, MAX(ts) AS ts, MAX(score) AS score FROM alerts_sent GROUP BY item_id")}
     sent_hour = conn.execute("SELECT COUNT(*) FROM alerts_sent WHERE ts > ?", (now - 3600,)).fetchone()[0]

@@ -8,7 +8,7 @@ so Lookout can page with ?since=<ts> and never sees one twice. Schema: API.md.
 import json
 import time
 
-from .. import VERSION, db
+from .. import VERSION, db, topics
 
 DEFAULTS = {"categories": ["social.video"], "min_score": 40, "cooldown_hours": 24, "rejump_score": 20,
             "max_examples": 5}
@@ -39,6 +39,8 @@ def run(conn, node: dict, now: int | None = None) -> int:
         f"""SELECT i.*, s.heat, s.score, s.reasons_json FROM scores s JOIN items i ON i.id = s.item_id
             WHERE s.ts = ? AND s.score >= ? AND i.category IN ({','.join('?' * len(cats))})
             ORDER BY s.score DESC""", (batch, p["min_score"], *cats)).fetchall()
+    # Never re-pitch a topic you've already made content about.
+    rows = [r for r in rows if not topics.is_covered(conn, r["title"], r["entity_key"], r["alias_key"])]
     sent = 0
     with conn:
         for r in rows:

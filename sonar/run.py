@@ -122,6 +122,9 @@ def main(argv=None) -> int:
     g.add_argument("--score", action="store_true", help="score now and print the top 20 per source")
     g.add_argument("--test-alert", action="store_true", help="send a dummy ntfy message")
     g.add_argument("--enable", metavar="NODE", help="turn an auto-disabled node back on")
+    g.add_argument("--cover", metavar="NAME", help="mark a topic Covered: no more alerts or Lookout pitches for it")
+    g.add_argument("--uncover", metavar="NAME", help="undo --cover")
+    g.add_argument("--topics", action="store_true", help="list recent topics, how often they surfaced and their status")
     p.add_argument("--pipeline", default=pipeline.PIPELINE_PATH)
     args = p.parse_args(argv)
 
@@ -151,6 +154,18 @@ def main(argv=None) -> int:
         with conn:
             db.set_disabled(conn, args.enable, False)
         print(f"{args.enable} re-enabled.")
+        return 0
+    if args.cover or args.uncover:
+        from . import topics
+        n = topics.cover(conn, args.cover or args.uncover, covered=bool(args.cover))
+        word = "Covered" if args.cover else "back to surfaced"
+        print(f"{n} topic(s) marked {word}." if n else "No matching topic.")
+        return 0
+    if args.topics:
+        from . import topics
+        for t in topics.listing(conn):
+            when = time.strftime("%Y-%m-%d", time.localtime(t["last_ts"]))
+            print(f"{t['status']:<9} {t['times']:>3}x  {when}  {t['name']}")
         return 0
 
     if args.score:

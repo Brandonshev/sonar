@@ -17,8 +17,9 @@ import math
 import statistics
 import time
 
-from .. import db
+from .. import db, topics
 from ..entities import latin_title
+from . import confidence
 
 log = logging.getLogger("sonar.heat")
 DAY = 86400
@@ -34,6 +35,7 @@ DEFAULTS = {
     "trend_min_heat": 5,         # emit trend.found when heat crosses this
     "metrics": {},               # {"github": {"stars": 5}} = source -> metric -> floor
     "source_weights": {},        # {"hackernews": 0.6} = rank a high-volume source lower (score only)
+    "confidence": {},            # confidence floor settings, see scoring/confidence.py
 }
 
 
@@ -115,7 +117,7 @@ def score_all(conn, node: dict, now: int | None = None) -> int:
         base = typical.get((item["source"], metric), floor) if is_new else b
         heat = v / max(base, floor, 1e-9)
         if item["id"] not in best or heat > best[item["id"]]["heat"]:
-            best[item["id"]] = dict(item=item, metric=metric, v=v, base=base, heat=heat,
+            best[item["id"]] = dict(item=item, metric=metric, floor=floor, v=v, base=base, heat=heat,
                                     is_new=is_new, **info)
 
     # Early bonus, then cross-source bonus.
@@ -138,6 +140,11 @@ def score_all(conn, node: dict, now: int | None = None) -> int:
         if others and r["heat"] > 0:
             r["heat"] *= 1 + p["cross_source_bonus_pct"] / 100 * len(others)
 
+    # Confidence floor (last30days-style): is this climb real, or noise? Uses raw heat and the sources
+    # Sonar collected itself, so lookups can't make a single-source blip look corroborated.
+    for r in best.values():
+        r["confident"], r["junk"], r["confidence_why"] = confidence.check(r, r["floor"], p["confidence"])
+
     # Score 0-100 on one fixed log scale: a rating, so 100 is earned (heat_for_100), never handed to
     # whatever topped a source today.
     top = math.log1p(p["heat_for_100"])
@@ -155,16 +162,31 @@ def score_all(conn, node: dict, now: int | None = None) -> int:
     with conn:
         for r in best.values():
             item = r["item"]
-            prev = conn.execute("SELECT heat FROM scores WHERE item_id=? ORDER BY ts DESC LIMIT 1",
-                                (item["id"],)).fetchone()
+            prev = conn.execute(
+                """SELECT s.heat, COALESCE(c.confident, 1) AS confident FROM scores s
+                   LEFT JOIN confidence c ON c.item_id = s.item_id AND c.ts = s.ts
+                   WHERE s.item_id=? ORDER BY s.ts DESC LIMIT 1""", (item["id"],)).fetchone()
             reasons = explain(r, p)
+            is_trend = r["heat"] >= p["trend_min_heat"] and r["confident"]
+            was_trend = prev is not None and prev["heat"] >= p["trend_min_heat"] and prev["confident"]
+            topic = None
+            if is_trend and not was_trend:
+                topic = topics.surface(conn, item, now=now)
+                if topic["covered"]:
+                    reasons.append("covered: you've already made content on this, so no alert")
+                elif topic["times"] > 1:
+                    first = time.strftime("%-d %b", time.gmtime(topic["first_ts"]))
+                    reasons.append(f"surfaced {topics.ordinal(topic['times'])} time (first on {first})")
             conn.execute("INSERT INTO scores (item_id, ts, heat, score, reasons_json) VALUES (?, ?, ?, ?, ?)",
                          (item["id"], now, r["heat"], r["score"], json.dumps(reasons)))
-            if r["heat"] >= p["trend_min_heat"] and (prev is None or prev["heat"] < p["trend_min_heat"]):
+            conn.execute("INSERT OR REPLACE INTO confidence (item_id, ts, confident, junk) VALUES (?, ?, ?, ?)",
+                         (item["id"], now, int(r["confident"]), int(r["junk"])))
+            if topic and not topic["covered"]:
                 db.emit_event(conn, "trend.found", now=now, source=item["source"],
                               item={"id": item["id"], "title": item["title"], "url": item["url"],
                                     "category": item["category"], "entity_key": item["entity_key"]},
-                              heat=round(r["heat"], 2), score=r["score"], reasons=reasons)
+                              heat=round(r["heat"], 2), score=r["score"], reasons=reasons,
+                              surfaced=topic["times"])
     log.info("scored %d items", len(best))
     return len(best)
 
@@ -191,6 +213,8 @@ def explain(r: dict, p: dict) -> list[str]:
         out.append(f"ranked x{r['weight']:g}: {r['item']['source']} is a high-volume source")
     if r["others"]:
         out.append(f"also climbing on {', '.join(r['others'])} (+{p['cross_source_bonus_pct'] * len(r['others'])}%)")
+    if r.get("confidence_why") and r["raw_heat"] >= p["cross_source_min_heat"]:
+        out.append(r["confidence_why"])
     return out
 
 

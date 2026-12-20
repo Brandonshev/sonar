@@ -81,6 +81,8 @@ call again straight away to fetch the rest.
 | `score` | number | 0-100. Log-scaled heat, normalised per source. |
 | `heat` | number | Growth in the last 24h ÷ normal daily growth over the 7 days before. 5 = five times faster than usual. Includes the early and cross-source bonuses. |
 | `reasons` | string[] | Plain-English explanation, most important first. |
+
+Topics marked Covered in Sonar (`python -m sonar.run --cover "<name>"`) never appear in the feed.
 | `examples` | string[] | Up to `max_examples` (5) URLs: the item first, then the same thing on other sources. |
 | `sonar_version` | string | Sonar version that emitted the event. |
 
