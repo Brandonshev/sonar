@@ -1,7 +1,9 @@
 """output.digest: the daily round-up. Scheduled with "at"/"tz" in pipeline.json (7:00 Sydney).
 
-Builds an HTML page (data/digests/YYYY-MM-DD.html, served by the dashboard later) with the top
-climbers per source, new entries, broken sources and the Sonar version. Then sends a short ntfy
+Builds an HTML page (data/digests/YYYY-MM-DD.html, served by the dashboard later) with the solid
+trends (items that cleared the confidence floor), the top climbers per source, new entries, broken
+sources and the Sonar version. On a day where nothing clears the floor it says so honestly and names
+the closest weak signal, instead of dressing up noise. Then sends a short ntfy
 message linking to it, and emails the page too if SMTP is set up in .env.
 """
 import json
@@ -17,7 +19,18 @@ from .notify import email_configured, open_link, public_url, send_email, send_nt
 
 log = logging.getLogger("sonar.digest")
 DAY = 86400
-DEFAULTS = {"top_per_source": 10, "new_entries": 10, "email": True}
+DEFAULTS = {"top_per_source": 10, "new_entries": 10, "email": True, "solid_min_heat": 5, "solid_max": 10}
+
+
+def solid_html(d: dict) -> str:
+    if d.get("solid"):
+        return table(d["solid"])
+    w = d.get("weak")
+    note = "<p class=muted>Nothing solid today: nothing cleared the confidence floor.</p>"
+    if w:
+        note += (f"<p class=muted>Closest weak signal: <b>{escape(w['title'] or 'Untitled')}</b> "
+                 f"on {escape(w['source'])} ({w['heat']:.1f}x, one source only).</p>")
+    return note
 
 
 def gather(conn, now: int, p: dict) -> dict:
@@ -36,9 +49,21 @@ def gather(conn, now: int, p: dict) -> dict:
         """SELECT source, last_ok, last_error, last_error_msg FROM source_health
            WHERE last_error >= ? AND (last_ok IS NULL OR last_error > last_ok)""", (since,))]
     trends = conn.execute("SELECT COUNT(*) FROM events WHERE type='trend.found' AND ts >= ?", (since,)).fetchone()[0]
+    flags = {(r[0], r[1]): (r[2], r[3]) for r in conn.execute(
+        "SELECT item_id, ts, confident, junk FROM confidence WHERE ts >= ?", (since,))}
+    best_conf = {}
+    for r in conn.execute("""SELECT s.item_id, s.ts, s.score FROM scores s WHERE s.ts >= ?""", (since,)):
+        c = flags.get((r["item_id"], r["ts"]), (1, 0))
+        if c[0]:
+            best_conf[r["item_id"]] = True
+    junk = {k[0] for k, v in flags.items() if v[1]}
+    hot = [r for r in best if r["heat"] >= p["solid_min_heat"]]
+    solid = [r for r in hot if best_conf.get(r["id"])][:p["solid_max"]]
+    weak = next((r for r in hot if not best_conf.get(r["id"]) and r["id"] not in junk),
+                next((r for r in hot if not best_conf.get(r["id"])), None))
     alerts = conn.execute("SELECT COUNT(*) FROM alerts_sent WHERE ts >= ?", (since,)).fetchone()[0]
     return {"top": top, "new": new, "broken": broken, "trends": trends, "alerts": alerts,
-            "scored": len(best)}
+            "scored": len(best), "solid": solid, "weak": weak}
 
 
 def row(r: dict) -> str:
@@ -75,6 +100,7 @@ footer {{ margin-top:40px; color:var(--muted); font-size:12px; }}
 </style></head><body>
 <h1>Sonar digest</h1>
 <p class=muted>{day} · {d['trends']} new trends · {d['alerts']} alerts sent · {d['scored']} items scored</p>
+<h2>Solid trends</h2>{solid_html(d)}
 <h2>New entries</h2>{table(d['new'])}
 {sections}
 <h2>Sources that broke</h2>{f'<ul>{broken}</ul>' if broken else '<p class=muted>All sources healthy.</p>'}
@@ -106,6 +132,10 @@ def email_text(d: dict, now: int, tz: str, page: str | None) -> tuple[str, str]:
         lines.append("")
     else:
         lines += ["A quiet day: nothing climbed much.", ""]
+    if not d.get("solid"):
+        w = d.get("weak")
+        lines += ["Nothing solid today: nothing cleared the confidence floor."
+                  + (f" Closest weak signal: {w['title']}." if w else ""), ""]
     extra = [f"{d['trends']} new trend{'s' if d['trends'] != 1 else ''}"]
     if d["alerts"]:
         extra.append(f"{d['alerts']} alert{'s' if d['alerts'] != 1 else ''} sent")
@@ -132,6 +162,8 @@ def run(conn, node: dict, now: int | None = None, send=send_ntfy, email=send_ema
 
     leaders = sorted((r for rows in d["top"].values() for r in rows), key=lambda r: -r["score"])[:3]
     lines = [f"{d['trends']} new trends, {d['scored']} items scored."]
+    if not d["solid"]:
+        lines.append("Nothing solid today" + (f" (closest: {d['weak']['title']})" if d["weak"] else "") + ".")
     lines += [f"• {r['title']} ({r['source']}, {r['score']:.0f})" for r in leaders]
     if d["broken"]:
         lines.append(f"⚠️ Broken: {', '.join(b['source'] for b in d['broken'])}")

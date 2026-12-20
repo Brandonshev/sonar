@@ -38,6 +38,39 @@ heat = v / max(b, floor)                        5 = growing five times faster th
 Every score comes with plain-English reasons, e.g. `stars 56 -> 628 in 24h, 114x its normal rate`.
 This is why Sonar saves snapshots from day one: heat needs history, and most history can't be backfilled.
 
+## The confidence floor
+
+Heat says "growing faster than usual". The confidence floor asks "is it real?" (idea borrowed from
+[last30days](https://github.com/mvanhorn/last30days-skill)). Only items that clear it count as trends:
+`trend.found` events, alerts and the digest's **Solid trends** section.
+
+1. **Big enough:** its current value is at least 5× the metric's floor (GitHub 25 stars, HN 50 points,
+   YouTube 25k views). A 30-upvote meme fails however fast it grew.
+2. **Then either** it's also climbing on another source Sonar collected, **or** it's a big spike on its
+   own (raw heat ≥ 20).
+3. **Junk shapes** (Ask HN, "how do I…?", "need help", "I finally…", promo codes) on Reddit, HN and
+   Product Hunt don't get the single-source bypass: they need a second source.
+
+The floor is absolute, never relative to today's pool. On a quiet day the digest says **"Nothing
+solid today"** and names the closest weak signal, instead of dressing up noise. Settings:
+`heat.params.confidence` in pipeline.json (`"enabled": false` turns it off).
+
+## Topic queue (Covered)
+
+Every trend is recorded as a topic. If it trends again later, its reasons say `surfaced 2nd time
+(first on 3 Dec)` and the `trend.found` event carries `"surfaced": 2`. Once you've made content about
+something, mark it **Covered** and Sonar stops pitching it: no alerts, no Lookout events.
+
+```bash
+.venv/bin/python -m sonar.run --cover "Labubu"     # works before it ever shows up, too
+.venv/bin/python -m sonar.run --uncover "Labubu"
+.venv/bin/python -m sonar.run --topics             # status, times surfaced, last seen
+```
+
+Matching is careful: the same URL, repo, hashtag or alias key, or a near-identical name (80% word
+overlap). A renamed story that matches a Covered topic is born Covered, and resurfacing never
+un-covers anything.
+
 ## Sources
 
 | Source | What | How | Notes |
@@ -82,7 +115,7 @@ invalid file. Nothing is hard-coded, so a workflow-map app can edit the file dir
 
 - **Dashboard:** password-protected and built for phones, with dark mode and an installable home-screen icon. Pages: top climbers with 7-day sparklines, tabs (Social, YouTube, Tech products, GitHub, Companies, Other), item pages with history charts and alert history, a digest archive and health.
 - **Instant alerts** (ntfy): heat ≥ 5, biggest spikes first; no repeat for the same item within 24h unless its score jumps another 20; at most 5 an hour; quiet for the first 24h of collecting. High-volume sources get a daily cap (Hacker News: 3 a day), so their best still get through without flooding you. They're also ranked lower on the dashboard (`source_weights`), which affects scores only, never alerts. **Quiet hours** (10pm–9am Sydney): overnight only a life-changing spike gets through (heat ≥ 30 on 2+ sources, sent urgent). Other alerts wait and go out at 9am if the thing is still climbing, and other ntfy messages are delivered at 9am. With `PATCHBAY_TOKEN` set, messages go through Patchbay (`alert.raised`) so its switches can mute them; held overnight messages, and anything Patchbay fails to take, go straight to ntfy.
-- **Daily digest** at 7:00 Sydney time: top climbers per source, new entries and broken sources. Saved as a page, sent by ntfy, and by email if SMTP is set.
+- **Daily digest** at 7:00 Sydney time: solid trends (or "Nothing solid today" plus the closest weak signal), top climbers per source, new entries and broken sources. Saved as a page, sent by ntfy, and by email if SMTP is set.
 - **Lookout feed:** `GET /api/trends`, token-protected and rate-limited, serving `trend.found` events for video trends. See [API.md](API.md).
 
 ## Run it
@@ -120,6 +153,7 @@ ops/                systemd units, Oracle ARM server helper
 | Version | What changed |
 |---|---|
 | **1.0.0** | Radar app icon (favicon, home-screen and PWA icons, ntfy icon), web manifest, audit fixes: alert warm-up can't be fooled by backfilled history, scores kept 14 days |
+| 1.3.0 | Confidence floor (big-enough gate, cross-source or big-spike rule, junk-shape filter), topic queue with Covered status (`--cover`, `--uncover`, `--topics`), "Nothing solid today" in the digest. Ideas from last30days' Discovery mode |
 | 1.2.0 | Alerts go through Patchbay when `PATCHBAY_TOKEN` is set (straight to ntfy if it isn't, or if Patchbay fails) |
 | 1.1.0 | Lookout tab on the dashboard: trends, story briefs with Approve/Veto, top outliers. Reads Lookout's local API (127.0.0.1:8396, same LOOKOUT_TOKEN) |
 | 0.10.0 | Lookout feed: `output.lookout_feed` and a token-protected, rate-limited `GET /api/trends`; API.md |

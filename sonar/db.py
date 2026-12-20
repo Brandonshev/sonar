@@ -97,6 +97,29 @@ MIGRATIONS = [
     CREATE TABLE news_seen (key TEXT PRIMARY KEY, ts INTEGER NOT NULL);
     CREATE INDEX news_seen_ts ON news_seen (ts);
     """,
+    # 8: confidence floor per score (see scoring/confidence.py) and the topic queue (see topics.py).
+    #    A score with no confidence row counts as confident, so older scores behave as before.
+    """
+    CREATE TABLE confidence (
+        item_id INTEGER NOT NULL REFERENCES items(id),
+        ts INTEGER NOT NULL,
+        confident INTEGER NOT NULL,
+        junk INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (item_id, ts)
+    );
+    CREATE TABLE topics (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        entity_key TEXT,
+        alias_key TEXT,
+        first_ts INTEGER NOT NULL,
+        last_ts INTEGER NOT NULL,
+        times INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'surfaced' CHECK (status IN ('surfaced', 'covered'))
+    );
+    CREATE INDEX topics_entity_key ON topics (entity_key);
+    CREATE INDEX topics_alias_key ON topics (alias_key);
+    """,
 ]
 
 ITEM_FIELDS = ("kind", "external_id", "title", "url", "category")
